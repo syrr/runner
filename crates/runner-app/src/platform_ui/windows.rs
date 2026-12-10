@@ -4,7 +4,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
-use gpui::{div, prelude::FluentBuilder, px, Div, ParentElement, Styled, Window};
+use gpui::{div, prelude::FluentBuilder, px, Div, ParentElement, Styled, Window, WindowAppearance};
 
 pub(crate) use super::desktop::*;
 
@@ -41,11 +41,22 @@ pub(crate) fn system_reduce_motion() -> bool {
 }
 
 // The native side borders blend with the desktop behind the window, not with the caption bar,
-// so the line is an opaque gray sampled from them rather than a tint of the theme.
+// so an opaque line can only approximate them. Match the state DWM draws them in — accent color
+// when it is applied to window borders, otherwise the light/dark default, paler when inactive —
+// so the top edge at least sits in the same lightness range as the sides.
 pub(super) fn top_frame_border(titlebar: Div, window: &Window) -> Div {
     titlebar.when(
         *WINDOWS_10 && !window.is_maximized() && !window.is_fullscreen(),
         |titlebar| {
+            let system_light = matches!(
+                window.appearance(),
+                WindowAppearance::Light | WindowAppearance::VibrantLight
+            );
+            let color = top_frame_border_color(
+                dwm_accent_border(),
+                system_light,
+                window.is_window_active(),
+            );
             titlebar.child(
                 div()
                     .absolute()
@@ -53,10 +64,39 @@ pub(super) fn top_frame_border(titlebar: Div, window: &Window) -> Div {
                     .left_0()
                     .w_full()
                     .h(px(1. / window.scale_factor()))
-                    .bg(gpui::rgb(0x6c6c6d)),
+                    .bg(gpui::rgb(color)),
             )
         },
     )
+}
+
+/// The DWM accent settings: whether the accent color is applied to title bars and window
+/// borders (`ColorPrevalence`), and the accent color itself (`AccentColor`, ABGR byte order).
+fn dwm_accent_border() -> Option<(bool, u32)> {
+    use winreg::{enums::HKEY_CURRENT_USER, RegKey};
+    let key = RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey(r"Software\Microsoft\Windows\DWM")
+        .ok()?;
+    let accent = key.get_value::<u32, _>("AccentColor").ok()?;
+    let prevalence = key.get_value::<u32, _>("ColorPrevalence").unwrap_or(0) == 1;
+    Some((prevalence, accent))
+}
+
+fn top_frame_border_color(accent: Option<(bool, u32)>, system_light: bool, active: bool) -> u32 {
+    if active {
+        if let Some((true, accent_abgr)) = accent {
+            let r = accent_abgr & 0xff;
+            let g = (accent_abgr >> 8) & 0xff;
+            let b = (accent_abgr >> 16) & 0xff;
+            return (r << 16) | (g << 8) | b;
+        }
+    }
+    match (system_light, active) {
+        (true, true) => 0xd6d6d6,
+        (true, false) => 0xe8e8e8,
+        (false, true) => 0x202122,
+        (false, false) => 0x2e2e2e,
+    }
 }
 
 /// The icon file Runner writes next to its own data so Windows can find it
@@ -184,5 +224,42 @@ mod tests {
         assert_eq!(written, icon_path);
         assert_eq!(after, before);
         assert_eq!(std::fs::read(&written).unwrap(), ICON_BYTES);
+    }
+
+    #[test]
+    fn top_frame_border_uses_accent_when_applied_and_active() {
+        // AccentColor is ABGR: 0xffd77800 is rgb(0x00, 0x78, 0xd7).
+        assert_eq!(
+            top_frame_border_color(Some((true, 0xffd7_7800)), false, true),
+            0x0078d7
+        );
+        assert_eq!(
+            top_frame_border_color(Some((true, 0xffd7_7800)), true, true),
+            0x0078d7
+        );
+    }
+
+    #[test]
+    fn top_frame_border_ignores_accent_when_inactive_or_not_applied() {
+        assert_eq!(
+            top_frame_border_color(Some((true, 0xffd7_7800)), false, false),
+            0x2e2e2e
+        );
+        assert_eq!(
+            top_frame_border_color(Some((false, 0xffd7_7800)), false, true),
+            0x202122
+        );
+        assert_eq!(
+            top_frame_border_color(Some((false, 0xffd7_7800)), true, true),
+            0xd6d6d6
+        );
+    }
+
+    #[test]
+    fn top_frame_border_defaults_follow_system_appearance_and_activity() {
+        assert_eq!(top_frame_border_color(None, true, true), 0xd6d6d6);
+        assert_eq!(top_frame_border_color(None, true, false), 0xe8e8e8);
+        assert_eq!(top_frame_border_color(None, false, true), 0x202122);
+        assert_eq!(top_frame_border_color(None, false, false), 0x2e2e2e);
     }
 }
