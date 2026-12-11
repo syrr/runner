@@ -76,9 +76,10 @@ pub(super) fn top_frame_border(titlebar: Div, window: &Window) -> Div {
 /// Until something sets it, DWM draws the frame border per the system appearance, so with a
 /// light system and a dark app theme the top border flashes bright at startup before the first
 /// paint covers it with the caption bar and the line above. Syncing immersive dark mode to the
-/// theme makes the native frame match from the start (and when the theme toggles). Best effort:
-/// failures are ignored, the drawn line still covers the top edge on Windows 10.
-fn sync_immersive_dark_mode(window: &Window) {
+/// theme makes the native frame match from the start (and when the theme toggles). Called at
+/// window open, before the window is shown, and again on titlebar renders for theme toggles.
+/// Best effort: failures are ignored, the drawn line still covers the top edge on Windows 10.
+pub(crate) fn sync_immersive_dark_mode(window: &Window) {
     use std::ffi::c_void;
     use std::sync::atomic::{AtomicI8, AtomicIsize, Ordering};
 

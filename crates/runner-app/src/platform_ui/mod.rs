@@ -13,6 +13,8 @@ pub(crate) use linux::round_window_corners;
 pub(crate) use macos::show_about_panel;
 #[cfg(all(windows, not(test)))]
 pub(crate) use windows::ensure_windows_toast_icon;
+#[cfg(windows)]
+pub(crate) use windows::sync_immersive_dark_mode;
 
 pub(crate) fn window_scrim(scrim: gpui::Div) -> impl gpui::IntoElement {
     WindowScrim(scrim)

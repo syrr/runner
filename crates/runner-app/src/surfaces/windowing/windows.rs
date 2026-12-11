@@ -245,6 +245,11 @@ pub(crate) fn open_runner_window(
                     cx,
                 )
             });
+            // NativeRoot::new resolved the theme from loaded settings; sync the
+            // DWM frame now, before the window is shown, so it does not flash
+            // the system-appearance border color at startup.
+            #[cfg(windows)]
+            platform_ui::sync_immersive_dark_mode(window);
             let weak = root.downgrade();
             window.on_window_should_close(cx, move |window, cx| {
                 #[cfg(any(windows, target_os = "linux"))]
