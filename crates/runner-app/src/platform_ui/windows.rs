@@ -49,6 +49,7 @@ pub(crate) fn system_reduce_motion() -> bool {
 // app theme (DWM immersive dark mode), not the system appearance: with a light system and a dark
 // app theme the sides stay dark, so keying off the system drew a pale line against them.
 pub(super) fn top_frame_border(titlebar: Div, window: &Window) -> Div {
+    sync_immersive_dark_mode(window);
     titlebar.when(
         *WINDOWS_10 && !window.is_maximized() && !window.is_fullscreen(),
         |titlebar| {
@@ -68,6 +69,54 @@ pub(super) fn top_frame_border(titlebar: Div, window: &Window) -> Div {
             )
         },
     )
+}
+
+/// Keeps the native frame's light/dark mode in step with the app theme.
+///
+/// Until something sets it, DWM draws the frame border per the system appearance, so with a
+/// light system and a dark app theme the top border flashes bright at startup before the first
+/// paint covers it with the caption bar and the line above. Syncing immersive dark mode to the
+/// theme makes the native frame match from the start (and when the theme toggles). Best effort:
+/// failures are ignored, the drawn line still covers the top edge on Windows 10.
+fn sync_immersive_dark_mode(window: &Window) {
+    use std::ffi::c_void;
+    use std::sync::atomic::{AtomicI8, AtomicIsize, Ordering};
+
+    use raw_window_handle::RawWindowHandle;
+    use windows::core::BOOL;
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
+
+    let dark = !theme::active_variant().is_light();
+    let Ok(handle) = raw_window_handle::HasWindowHandle::window_handle(window) else {
+        return;
+    };
+    let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+        return;
+    };
+    let hwnd = handle.hwnd.get();
+    // Renders are on-demand but still far more frequent than theme changes; skip the syscall
+    // when this window already has the right value. Keyed by HWND so a newly opened window
+    // is not skipped just because another window was synced.
+    static LAST_HWND: AtomicIsize = AtomicIsize::new(0);
+    static LAST_DARK: AtomicI8 = AtomicI8::new(-1);
+    if LAST_HWND.load(Ordering::Relaxed) == hwnd && LAST_DARK.load(Ordering::Relaxed) == dark as i8
+    {
+        return;
+    }
+    let value = BOOL::from(dark);
+    let result = unsafe {
+        DwmSetWindowAttribute(
+            HWND(hwnd as *mut c_void),
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            &value as *const BOOL as *const c_void,
+            size_of::<BOOL>() as u32,
+        )
+    };
+    if result.is_ok() {
+        LAST_HWND.store(hwnd, Ordering::Relaxed);
+        LAST_DARK.store(dark as i8, Ordering::Relaxed);
+    }
 }
 
 /// The DWM accent settings: whether the accent color is applied to title bars and window
