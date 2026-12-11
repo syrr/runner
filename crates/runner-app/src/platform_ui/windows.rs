@@ -4,7 +4,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
-use gpui::{div, prelude::FluentBuilder, px, Div, ParentElement, Styled, Window, WindowAppearance};
+use gpui::{div, prelude::FluentBuilder, px, Div, ParentElement, Styled, Window};
+
+use crate::theme;
 
 pub(crate) use super::desktop::*;
 
@@ -43,18 +45,16 @@ pub(crate) fn system_reduce_motion() -> bool {
 // The native side borders blend with the desktop behind the window, not with the caption bar,
 // so an opaque line can only approximate them. Match the state DWM draws them in — accent color
 // when it is applied to window borders, otherwise the light/dark default, paler when inactive —
-// so the top edge at least sits in the same lightness range as the sides.
+// so the top edge at least sits in the same lightness range as the sides. The frame follows the
+// app theme (DWM immersive dark mode), not the system appearance: with a light system and a dark
+// app theme the sides stay dark, so keying off the system drew a pale line against them.
 pub(super) fn top_frame_border(titlebar: Div, window: &Window) -> Div {
     titlebar.when(
         *WINDOWS_10 && !window.is_maximized() && !window.is_fullscreen(),
         |titlebar| {
-            let system_light = matches!(
-                window.appearance(),
-                WindowAppearance::Light | WindowAppearance::VibrantLight
-            );
             let color = top_frame_border_color(
                 dwm_accent_border(),
-                system_light,
+                theme::active_variant().is_light(),
                 window.is_window_active(),
             );
             titlebar.child(
@@ -82,7 +82,7 @@ fn dwm_accent_border() -> Option<(bool, u32)> {
     Some((prevalence, accent))
 }
 
-fn top_frame_border_color(accent: Option<(bool, u32)>, system_light: bool, active: bool) -> u32 {
+fn top_frame_border_color(accent: Option<(bool, u32)>, theme_light: bool, active: bool) -> u32 {
     if active {
         if let Some((true, accent_abgr)) = accent {
             let r = accent_abgr & 0xff;
@@ -91,7 +91,7 @@ fn top_frame_border_color(accent: Option<(bool, u32)>, system_light: bool, activ
             return (r << 16) | (g << 8) | b;
         }
     }
-    match (system_light, active) {
+    match (theme_light, active) {
         (true, true) => 0xd6d6d6,
         (true, false) => 0xe8e8e8,
         (false, true) => 0x202122,
@@ -256,7 +256,7 @@ mod tests {
     }
 
     #[test]
-    fn top_frame_border_defaults_follow_system_appearance_and_activity() {
+    fn top_frame_border_defaults_follow_app_theme_and_activity() {
         assert_eq!(top_frame_border_color(None, true, true), 0xd6d6d6);
         assert_eq!(top_frame_border_color(None, true, false), 0xe8e8e8);
         assert_eq!(top_frame_border_color(None, false, true), 0x202122);
