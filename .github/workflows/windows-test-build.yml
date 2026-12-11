@@ -1,0 +1,93 @@
+name: Windows test build
+
+on:
+  push:
+    branches:
+      - test/1659-panel-corner-radius
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Check out branch
+        uses: actions/checkout@v6
+
+      - name: Install Rust toolchain
+        run: |
+          rustup show active-toolchain
+          rustup target add x86_64-pc-windows-msvc
+
+      - name: Remove other Rust toolchains
+        shell: bash
+        run: |
+          active=$(rustup show active-toolchain | cut -d' ' -f1)
+          for toolchain in $(rustup toolchain list --quiet); do
+            if [ "$toolchain" != "$active" ]; then rustup toolchain uninstall "$toolchain"; fi
+          done
+          rustup toolchain list
+
+      - name: Hash build settings
+        id: cache-key
+        shell: bash
+        run: echo "hash=$({ grep -v '^version = ' Cargo.toml; cat rust-toolchain.toml; } | git hash-object --stdin)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ steps.cache-key.outputs.hash }}
+          cache-on-failure: true
+
+      - name: Install Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.0
+          use-cache: false
+
+      - name: Cache libghostty-vt Zig deps
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}\libghostty-vt-deps
+          key: libghostty-vt-deps-${{ hashFiles('vendor/libghostty-vt.vendor.json') }}
+
+      - name: Configure libghostty-vt deps and libclang
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $depsDir = Join-Path $env:RUNNER_TEMP "libghostty-vt-deps"
+          python script/fetch-libghostty-vt-deps.py --output $depsDir
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "LIBGHOSTTY_VT_ZIG_SYSTEM_DIR=$depsDir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $candidates = @(
+            "C:\Program Files\LLVM\bin",
+            "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Tools\Llvm\x64\bin",
+            "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Tools\Llvm\x64\bin"
+          )
+          $libclangDir = $candidates | Where-Object { Test-Path (Join-Path $_ "libclang.dll") } | Select-Object -First 1
+          if (-not $libclangDir) { throw "libclang.dll not found in standard LLVM locations" }
+          "LIBCLANG_PATH=$libclangDir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host "Using LIBCLANG_PATH=$libclangDir"
+
+      - name: Build Windows binaries
+        run: cargo build --locked --release -p runner-app -p runner-cli --target x86_64-pc-windows-msvc
+
+      - name: Package test build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          Compress-Archive -Path @(
+            "target/x86_64-pc-windows-msvc/release/Runner.exe",
+            "target/x86_64-pc-windows-msvc/release/runner-agent-cli.exe"
+          ) -DestinationPath "Runner-windows-test.zip"
+
+      - name: Upload test build
+        uses: actions/upload-artifact@v4
+        with:
+          name: runner-windows-test
+          path: Runner-windows-test.zip
+          if-no-files-found: error
